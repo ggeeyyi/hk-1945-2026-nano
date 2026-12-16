@@ -1,0 +1,33 @@
+# Prepared data, renders and local environments are not part of this repository.
+/data/
+/frames/
+/film/
+/film.blend
+/timeline.csv
+/logs/
+.venv/
+.cache/
+__pycache__/
+*.pyc
+*.npy
+*.npz
+*.parquet
+*.wkb
+/assets/city/surface-*.png
+/stage2/audit/type/
+/stage3/streets/blocks.png
+# Generated register tables and shot data (see "需要单独准备的数据" in the README).
+/assets/central/clear.csv
+/assets/central/geometry.json
+/assets/central/rows.csv
+/assets/east/clear.csv
+/assets/east/forms.json
+/assets/east/historic.json
+/assets/east/roads.json
+/assets/east/rows.csv
+/assets/kowloon/geometry.json
+/assets/kowloon/rows.csv
+/shots/saikung/axis.json
+/shots/taio/sites.json
+/shots/tsing/geometry.json
+/shots/tst/outlines.json

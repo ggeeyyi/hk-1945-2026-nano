@@ -1,0 +1,177 @@
+group	bytes	path
+scene		assets/central/model.py
+scene		assets/east/model.py
+scene		assets/kaitak/model.py
+scene		assets/kowloon/model.py
+scene		render_frames.py
+scene		shots/lion/model.py
+scene		shots/lion/weathered.py
+scene		shots/ngong/model.py
+scene		shots/saikung/model.py
+scene		shots/taio/model.py
+scene		shots/tsing/model.py
+scene		shots/tst/model.py
+scene		stage2/cladding/film.py
+scene		stage2/coast/film.py
+scene		stage2/fleet/film.py
+scene		stage2/landmarks/film.py
+scene		stage2/landmarks/illum.py
+scene		stage2/lion/film.py
+scene		stage2/ngong/film.py
+scene		stage2/saikung/cover.py
+scene		stage2/saikung/film.py
+scene		stage2/sky/film.py
+scene		stage2/taio/film.py
+scene		stage2/trees/film.py
+scene		stage2/trees/park.py
+scene		stage2/tsing/film.py
+scene		stage2/tst/distant.py
+scene		stage2/tst/film.py
+scene		stage2/urban/film.py
+scene		stage2/urban/foothills.py
+scene		stage2/water/film.py
+scene		tools/cuda_setup.py
+scene		tools/film/engine.py
+scene		tools/film/geometry.py
+scene		tools/film/landscape.py
+scene		tools/film/look.py
+scene		tools/film/timing.py
+inputs	368	tools/stage1/xy.npy
+inputs	244844830	assets/terrain/original5.npy
+inputs	122445696	assets/terrain/dem.npz
+inputs	55215029	assets/osm/roads.npy
+inputs	7726057	assets/city/data.npz
+inputs	13807579	assets/city/first.npy
+inputs	30611304	assets/city/land.npy
+inputs	13807579	assets/city/shore-1945.npy
+inputs	13807579	assets/city/shore-2026.npy
+inputs	3366898	stage2/coast/arrival.npz
+inputs	1348496	stage2/urban/roof.npy
+inputs	53889	assets/central/geometry.json
+inputs	3533	assets/central/clear.csv
+inputs	16801	assets/central/rows.csv
+inputs	3766	assets/east/clear.csv
+inputs	61340	assets/east/forms.json
+inputs	27422	assets/east/roads.json
+inputs	6116	assets/east/historic.json
+inputs	39634	assets/east/rows.csv
+inputs	62852	assets/kowloon/geometry.json
+inputs	18383	assets/kowloon/rows.csv
+inputs	2090148	shots/lion/surface.npz
+inputs	1464	shots/saikung/axis.json
+inputs	1312878	shots/saikung/terrain.npz
+inputs	11775	shots/taio/sites.json
+inputs	40139	shots/tsing/geometry.json
+inputs	911	shots/tst/outlines.json
+inputs	407573	assets/city/surface-1945.png
+inputs	616751	assets/city/surface-1955.png
+inputs	904389	assets/city/surface-1965.png
+inputs	1129468	assets/city/surface-1975.png
+inputs	1326677	assets/city/surface-1985.png
+inputs	1566667	assets/city/surface-1995.png
+inputs	1700216	assets/city/surface-2005.png
+inputs	1739368	assets/city/surface-2015.png
+inputs	2321419	assets/city/surface-2026.png
+titles	157565	stage2/audit/type/3840/peak-1945.png
+titles	157746	stage2/audit/type/3840/peak-1946.png
+titles	156692	stage2/audit/type/3840/peak-1947.png
+titles	157918	stage2/audit/type/3840/peak-1948.png
+titles	155399	stage2/audit/type/3840/peak-1949.png
+titles	157971	stage2/audit/type/3840/peak-1950.png
+titles	155737	stage2/audit/type/3840/peak-1951.png
+titles	157997	stage2/audit/type/3840/peak-1952.png
+titles	158310	stage2/audit/type/3840/peak-1953.png
+titles	157509	stage2/audit/type/3840/peak-1954.png
+titles	156240	stage2/audit/type/3840/peak-1955.png
+titles	158379	stage2/audit/type/3840/peak-1956.png
+titles	157288	stage2/audit/type/3840/peak-1957.png
+titles	158557	stage2/audit/type/3840/peak-1958.png
+titles	156286	stage2/audit/type/3840/peak-1959.png
+titles	158043	stage2/audit/type/3840/peak-1960.png
+titles	155846	stage2/audit/type/3840/peak-1961.png
+titles	158119	stage2/audit/type/3840/peak-1962.png
+titles	158348	stage2/audit/type/3840/peak-1963.png
+titles	157781	stage2/audit/type/3840/peak-1964.png
+titles	158342	stage2/audit/type/3840/peak-1965.png
+titles	156434	stage2/audit/type/3840/peak-1966.png
+titles	157566	stage2/audit/type/3840/peak-1967.png
+titles	158642	stage2/audit/type/3840/peak-1968.png
+titles	156402	stage2/audit/type/3840/peak-1969.png
+titles	157205	stage2/audit/type/3840/peak-1970.png
+titles	154702	stage2/audit/type/3840/peak-1971.png
+titles	157233	stage2/audit/type/3840/peak-1972.png
+titles	157623	stage2/audit/type/3840/peak-1973.png
+titles	156803	stage2/audit/type/3840/peak-1974.png
+titles	157455	stage2/audit/type/3840/peak-1975.png
+titles	157868	stage2/audit/type/3840/peak-1976.png
+titles	154956	stage2/audit/type/3840/peak-1977.png
+titles	157939	stage2/audit/type/3840/peak-1978.png
+titles	155259	stage2/audit/type/3840/peak-1979.png
+titles	158086	stage2/audit/type/3840/peak-1980.png
+titles	156030	stage2/audit/type/3840/peak-1981.png
+titles	158199	stage2/audit/type/3840/peak-1982.png
+titles	158377	stage2/audit/type/3840/peak-1983.png
+titles	157900	stage2/audit/type/3840/peak-1984.png
+titles	158514	stage2/audit/type/3840/peak-1985.png
+titles	158527	stage2/audit/type/3840/peak-1986.png
+titles	157731	stage2/audit/type/3840/peak-1987.png
+titles	156568	stage2/audit/type/3840/peak-1988.png
+titles	156535	stage2/audit/type/3840/peak-1989.png
+titles	155852	stage2/audit/type/3840/peak-1990.png
+titles	153514	stage2/audit/type/3840/peak-1991.png
+titles	155899	stage2/audit/type/3840/peak-1992.png
+titles	156242	stage2/audit/type/3840/peak-1993.png
+titles	155634	stage2/audit/type/3840/peak-1994.png
+titles	156274	stage2/audit/type/3840/peak-1995.png
+titles	156426	stage2/audit/type/3840/peak-1996.png
+titles	155312	stage2/audit/type/3840/peak-1997.png
+titles	156549	stage2/audit/type/3840/peak-1998.png
+titles	152984	stage2/audit/type/3840/peak-1999.png
+titles	153450	stage2/audit/type/3840/peak-2000.png
+titles	155084	stage2/audit/type/3840/peak-2001.png
+titles	154617	stage2/audit/type/3840/peak-2002.png
+titles	156665	stage2/audit/type/3840/peak-2003.png
+titles	156139	stage2/audit/type/3840/peak-2004.png
+titles	156703	stage2/audit/type/3840/peak-2005.png
+titles	156722	stage2/audit/type/3840/peak-2006.png
+titles	155882	stage2/audit/type/3840/peak-2007.png
+titles	156887	stage2/audit/type/3840/peak-2008.png
+titles	156762	stage2/audit/type/3840/peak-2009.png
+titles	155017	stage2/audit/type/3840/peak-2010.png
+titles	154751	stage2/audit/type/3840/peak-2011.png
+titles	155159	stage2/audit/type/3840/peak-2012.png
+titles	157400	stage2/audit/type/3840/peak-2013.png
+titles	156970	stage2/audit/type/3840/peak-2014.png
+titles	157588	stage2/audit/type/3840/peak-2015.png
+titles	157790	stage2/audit/type/3840/peak-2016.png
+titles	156567	stage2/audit/type/3840/peak-2017.png
+titles	157774	stage2/audit/type/3840/peak-2018.png
+titles	157613	stage2/audit/type/3840/peak-2019.png
+titles	153468	stage2/audit/type/3840/peak-2020.png
+titles	155156	stage2/audit/type/3840/peak-2021.png
+titles	154496	stage2/audit/type/3840/peak-2022.png
+titles	156787	stage2/audit/type/3840/peak-2023.png
+titles	156158	stage2/audit/type/3840/peak-2024.png
+titles	156857	stage2/audit/type/3840/peak-2025.png
+titles	156830	stage2/audit/type/3840/peak-2026.png
+titles	172501	stage2/audit/type/3840/lion-1945.png
+titles	171769	stage2/audit/type/3840/lion-2026.png
+titles	185092	stage2/audit/type/3840/saikung-1945.png
+titles	197198	stage2/audit/type/3840/saikung-2026.png
+titles	170689	stage2/audit/type/3840/taio-2026.png
+titles	181152	stage2/audit/type/3840/ngong-2026.png
+titles	178925	stage2/audit/type/3840/tsing-2026.png
+titles	175325	stage2/audit/type/3840/tst-2026.png
+subtitle-source		data/fonts/NotoSansCJKsc-Regular.otf
+subtitle-source		data/fonts/LICENSE
+subtitle-source		stage2/audit/title.py
+assembly		assemble.py
+assembly		stage2/audit/check.py
+assembly		stage2/requirements.txt
+scene		stage3/urban/film.py
+scene		stage3/streets/film.py
+scene		stage3/cladding/film.py
+scene		stage3/landmarks/film.py
+scene		stage3/saikung/film.py
+scene		stage3/lion/film.py
+inputs	7611929	stage3/streets/blocks.png
