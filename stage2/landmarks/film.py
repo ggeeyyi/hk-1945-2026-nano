@@ -1,225 +1,142 @@
-"""Registered landmarks and independently timed construction components."""
-import csv
-import math
+from itertools import pairwise
+from collections import Counter, defaultdict
 import bpy
 import numpy as np
-from geometry import Context, ROOT, link
+from geometry import Context, ROOT
 from timing import frame_year, peakframe
 from look import material
 from assets.central import model as central
-from assets.kowloon import model as kowloon
 from assets.east import model as east
+from assets.kowloon import model as kw
 
-
-ZONES = dict(central=central, east=east, kowloon=kowloon)
-ROWS = {}
-for zone in ZONES:
-    with (ROOT/'assets'/zone/'rows.csv').open(encoding='utf-8') as fh:
-        for row in csv.DictReader(fh):
-            ROWS[row['id']] = row
-
+ROWS={r['id']:r for zone in ('central','east','kowloon')
+      for r in central.rows(ROOT/'assets'/zone/'rows.csv')}
 
 def dates(row):
-    return tuple(float((row[k] or '9999').replace('估计', '')) for k in ('start', 'end'))
+    return tuple(float((row[k] or '9999').replace('估计','')) for k in ('start','end'))
 
+def fraction(frame,start,end):
+    u=min(60,frame-peakframe(start) if start>1945 else 60,
+          peakframe(end)-frame if end<=2026 else 60)
+    u=max(u,0)/60
+    return u*u*(3-2*u)
 
-def fraction(frame, start, end):
-    # The calendar is clamped for both holds. Buildings present in 1945
-    # already stand at their full height on the first shot of the film.
-    u = 1.
-    if start > 1945:
-        u = min(u, (frame - peakframe(start))/60.)
-    if end <= 2026:
-        u = min(u, (peakframe(end) - frame)/60.)
-    u = max(u, 0.)
-    return u*u*(3.-2.*u)
-
+towers=('water','sorrento','arch','harbour')
+years=dict(pen=[1994],art=[2019],marine=[2009],roundhouse=[2009],
+           elements=[2000,2002,2003,2005,2007],
+           **dict.fromkeys(towers,[2007]))
+revisions={e['id']:e for e in kw.ENTRIES if e['form'] in years}
+revisions['central_mandarin']=next(e for e in central.ITEMS if e['kind']=='mandarin')
 
 class Collector(Context):
-    def __init__(self, ctx):
-        self.__dict__.update(vars(ctx))
-        self.lo, self.hi = frame_year(ctx.begin), frame_year(ctx.end)
-        # Range selects buildings. Old and renovated geometry are sampled
-        # separately even when a range starts midway through a renovation.
-        self.year = min(self.lo,1990)
-        self.parts = {}
-        self.blocks = {}
-        self.atoms = {}
+    def __init__(self,c):
+        self.__dict__.update(vars(c))
+        self.lo,self.hi=map(frame_year,(c.begin,c.end))
+        self.year=min(self.lo,1990)  # Sample the original structures first.
+        self.blocks=defaultdict(dict)
+        self.atoms=defaultdict(list)
 
-    def visible(self, start, end=None):
-        return (start is None or start <= self.hi) and (not end or self.lo < end)
+    def visible(self,start,end=None):
+        return (start is None or start<=self.hi) and (not end or self.lo<end)
 
-    def mesh(self, name, verts, faces, mat):
-        key = 'east_'+name if self.zone == 'east' else name
-        if key in REVISIONS:
-            self.atoms.setdefault(key,[]).append((tuple(map(tuple,verts)),tuple(map(tuple,faces)),mat))
-            return
-        self.parts = self.blocks.setdefault(key, {})
-        super().mesh(name, verts, faces, mat)
-
-
-CHANGES = dict(pen=(1994,), art=(2019,), marine=(2009,), roundhouse=(2009,),
-               elements=(2000,2002,2003,2005,2007), water=(2007,), sorrento=(2007,),
-               arch=(2007,), harbour=(2007,))
-ENTRIES = {e['id']:e for e in kowloon.ENTRIES if e['form'] in CHANGES}
-REVISIONS = set(ENTRIES)|{'central_mandarin'}
-
-
-def regroup(c,atoms):
-    c.parts = {}
-    for v,f,m in atoms:
-        Context.mesh(c,'',v,f,m)
-    return c.parts
-
-
-def components(c,key,base):
-    start,end = dates(ROWS[key])
-    if key == 'central_mandarin':
-        years = (2006,)
-        entry = next(x for x in central.ITEMS if x['kind']=='mandarin')
-        c.zone = 'central'
-    else:
-        entry = ENTRIES[key]
-        years = CHANGES[entry['form']]
-        c.zone = 'kowloon'
-    snapshots = [(start,c.atoms.get(key,[]))]
-    for year in years:
-        c.year = year
-        c.atoms[key] = []
-        if key == 'central_mandarin':
-            for j in range(len(entry['parts'])):
-                central.hotel(central.Site(c,entry,j))
+    def mesh(self,k,v,f,m):
+        if k in revisions:
+            self.atoms[k].append((tuple(map(tuple,v)),tuple(map(tuple,f)),m))
         else:
-            kowloon._BUILDERS[entry['form']](c,entry)
-        snapshots.append((year,c.atoms[key]))
-    # One source mesh() call is one complete primitive. Handle coincident
-    # primitives by occurrence, and keep material changes off the geometry.
-    tracks = {}
-    for year,atoms in snapshots:
-        seen = {}
-        for v,f,m in atoms:
-            token=(v,f)
-            i=seen.get(token,0)
-            seen[token]=i+1
-            tracks.setdefault((v,f,i),[]).append((year,m))
-    buckets = {}
-    for (v,f,_),history in tracks.items():
-        a = history[0][0]
-        b = next((y for y in years if y>history[-1][0]),end)
-        mat = history[0][1]
-        if history[-1][1]!=mat:
-            mat = (mat,history[-1][1],history[-1][0])
-        pivot = base
-        if key == 'kowloon_art' and a==2019:
-            pivot=6.7
-        if key in ('kowloon_marine','kowloon_roundhouse') and (b==2009 or a==2009):
-            pivot=2.7 if a==2009 else 2.
-        if key in ENTRIES and entry['form'] in ('water','sorrento','arch','harbour'):
-            # A change to the *bottom* extent of a support is not a new
-            # building. Split its vertical interval at the top of the podium.
-            if b==2007:
-                v=tuple((x,y,min(z,22.98)) for x,y,z in v)
-                # Retain an inset concrete core while the old facing retracts
-                # and the wider station podium grows around the tower shafts.
-                cx=sum(x for x,y,z in v)/len(v)
-                cy=sum(y for x,y,z in v)/len(v)
-                core=tuple((cx+.94*(x-cx),cy+.94*(y-cy),23.31 if z>20 else 2.5)
-                           for x,y,z in v)
-                buckets.setdefault((start,end,base),[]).append((core,f,'concrete'))
-            elif a==2007:
-                a=start
-        buckets.setdefault((a,b,pivot),[]).append((v,f,mat))
-    if key in ('kowloon_marine','kowloon_roundhouse'):
-        # The old bank is cut back to make way for a terrace. A recessed
-        # retaining core supports the unchanged buildings during both moves.
-        p = entry['pieces'][-1]
-        c.atoms[key]=[]
-        kowloon.ring(c,key,p,2.,14.46,'stone',-.008)
-        buckets[(start,end,base)].extend(c.atoms[key])
-    for (a,b,pivot),atoms in buckets.items():
-        if a<=c.hi and c.lo<b:
-            yield a,b,pivot,regroup(c,atoms)
+            self.parts=self.blocks[k if k in ROWS else 'east_'+k]
+            super().mesh(k,v,f,m)
 
+def components(c,k,base,start,end):
+    e=revisions[k]
+    form=e.get('form')
+    changes=years[form] if form else [2006]
+    tracks=defaultdict(list)
+    # Match primitives by geometry and occurrence, independently of paint.
+    for a,b in pairwise([None,*changes,end]):
+        if a is None:
+            a=start
+        else:
+            c.year=a
+            if form:
+                kw._BUILDERS[form](c,e)
+            else:
+                for i in range(len(e['parts'])):
+                    central.hotel(central.Site(c,e,i))
+        seen=Counter()
+        for v,f,m in c.atoms.pop(k,[]):
+            seen[v,f]+=1
+            tracks[v,f,seen[v,f]].append((a,b,m))
+
+    groups=defaultdict(dict)
+    def add(a,b,z,v,f,m):
+        c.parts=groups[a,b,z]
+        Context.mesh(c,k,v,f,m)
+
+    bank=form in ('marine','roundhouse')
+    for (v,f,_),history in tracks.items():
+        a,_,m=history[0]
+        y,b,n=history[-1]
+        if m!=n: m=m,n,y
+        z=base
+        if form=='art' and a==2019: z=6.7
+        if bank:
+            if a==2009: z=2.7
+            elif b==2009: z=2
+        if form in towers:
+            # Keep the inset core as the podium replaces the tower foot.
+            if b==2007:
+                x0,y0,_=(sum(t)/len(v) for t in zip(*v))
+                core=[(x0+.94*(x-x0),y0+.94*(y-y0),23.31 if z>20 else 2.5) for x,y,z in v]
+                add(start,end,base,core,f,'concrete')
+                v=[(x,y,min(z,22.98)) for x,y,z in v]
+            elif a==2007: a=start
+        add(a,b,z,v,f,m)
+    if bank:
+        kw.ring(c,k,e['pieces'][-1],2,14.46,'stone',-.008)
+        for atom in c.atoms.pop(k):
+            add(start,end,base,*atom)
+    for (a,b,z),parts in groups.items():
+        if c.visible(a,b):
+            yield k,a,b,z,parts
 
 def collect(ctx):
-    c = Collector(ctx)
-    for c.zone, zone in ZONES.items():
-        zone.build(c)
-    bases = {q['id']:q['parts'][0]['base'] for q in central.ITEMS}
-    bases.update({q['id']:q['z'] for q in kowloon.ENTRIES})
-    bases.update({'east_'+k:q['z'] for k,q in east.FORMS.items()})
-    bases.update({'east_'+k:max(3.6,c.z(q['x'],q['y'])) for k,q in east.OLD.items()})
-    bases['east_cwb'] = 3.6
+    c=Collector(ctx)
+    central.build(c)
+    east.build(c)
+    kw.build(c)
+    bases={e['id']:e['parts'][0]['base'] for e in central.ITEMS}
+    bases.update((e['id'],e['z']) for e in kw.ENTRIES)
+    bases.update(('east_'+k,e['z']) for k,e in east.FORMS.items())
+    bases.update(('east_'+k,max(3.6,c.z(e['x'],e['y']))) for k,e in east.OLD.items())
+    bases.update(east_cwb=3.6,kowloon_artroof=31.6)
+    for k,parts in c.blocks.items():
+        yield k,*dates(ROWS[k]),bases[k],parts
+    for k in sorted(revisions):
+        span=dates(ROWS[k])
+        if c.visible(*span):
+            yield from components(c,k,bases[k],*span)
 
-    for key,groups in c.blocks.items():
-        pivot = 31.6 if key=='kowloon_artroof' else bases[key]
-        yield key,*dates(ROWS[key]),pivot,groups
-    for key in sorted(REVISIONS):
-        if c.visible(*dates(ROWS[key])):
-            for part in components(c,key,bases[key]):
-                yield key,*part
-
-
-def make_mesh(ctx, key, parts, base, start, end, coatings):
-    me = bpy.data.meshes.new(key)
-    verts, faces, slots = [], [], []
-    for mat, (v,f) in parts.items():
-        offset = len(verts)
+def make_mesh(ctx,key,parts,base,start,end,coatings):
+    me=bpy.data.meshes.new(key)
+    verts,faces,slots=[],[],[]
+    for i,(mat,(v,f)) in enumerate(parts.items()):
+        offset=len(verts)
         verts.extend((x,y,z-base) for x,y,z in v)
-        faces.extend(tuple(offset+i for i in face) for face in f)
-        slots.extend([len(me.materials)]*len(f))
+        faces.extend(tuple(offset+j for j in face) for face in f)
+        slots.extend([i]*len(f))
         if isinstance(mat,tuple):
-            old,new,year=mat
-            coatings.append((me,len(me.materials),year,material(ctx,old),material(ctx,new)))
-            mat=old
+            mat,new,year=mat
+            coatings.append((me,i,year,material(ctx,mat),material(ctx,new)))
         me.materials.append(material(ctx,mat))
-    me.from_pydata(verts, [], faces)
-    me.polygons.foreach_set('material_index', np.asarray(slots,dtype=np.int32))
-    height = float(ROWS[key]['height'] or max(v[2] for v in verts))
-    for field, value in dict(start=start,end=end,wallheight=height,wallbase=base).items():
-        attr = me.attributes.new(field, 'FLOAT', 'FACE')
-        attr.data.foreach_set('value', np.full(len(faces), value, np.float32))
+    me.from_pydata(verts,[],faces)
+    me.polygons.foreach_set('material_index',np.asarray(slots,'i'))
+    height=float(ROWS[key]['height'] or max(z for x,y,z in verts))
+    for k,x in dict(start=start,end=end,wallheight=height,wallbase=base).items():
+        me.attributes.new(k,'FLOAT','FACE').data.foreach_set('value',np.full(len(faces),x,'f'))
     me.update()
     return me
 
-
 def build(ctx):
-    if ctx.shot not in ('peak','lion','tst'):
-        return []
-    objects, moving, coatings = [], [], []
-    faces = bevels = 0
-    for key,start,end,base,groups in collect(ctx):
-        row = ROWS[key]
-        tag='' if (start,end)==dates(row) else f'_{start:g}_{end:g}'
-        me=make_mesh(ctx,key,groups,base,start,end,coatings)
-        ob = link(key+tag, me)
-        ob['registry_id']=key
-        objects.append(ob)
-        faces += len(me.polygons)
-        if row['grade']=='A':
-            mod = ob.modifiers.new('Edge highlights', 'BEVEL')
-            mod.width = .045
-            mod.segments = 1
-            mod.limit_method = 'ANGLE'
-            mod.angle_limit = math.radians(38)
-            mod.use_clamp_overlap = True
-            bevels += 1
-        ob.location.z = base
-        if (fraction(ctx.begin-1,start,end) < 1 or fraction(ctx.end+1,start,end) < 1):
-            ctx.key_object(ob,lambda f: ((0,0,base),(0,0,0),(1,1,fraction(f,start,end))))
-            moving.append((ob, start, end))
-
-    @ctx.on_frame
-    def update(c):
-        for me,slot,year,old,new in coatings:
-            m = new if c.year>=year else old
-            if me.materials[slot]!=m:
-                me.materials[slot]=m
-        for ob,start,end in moving:
-            hide = fraction(c.frame,start,end) <= 0.
-            if ob.hide_render != hide:
-                ob.hide_render = hide
-    update(ctx)
-    ctx.stats['Landmarks'] = faces
-    print('BUILT Landmarks',len(objects),'objects',faces,'faces',bevels,'bevels',flush=True)
-    return objects
+    # Lion and TST hold the calendar fixed, outside both repaint transitions.
+    from stage3.landmarks import film
+    return film.build(ctx)

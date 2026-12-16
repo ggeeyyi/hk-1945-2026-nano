@@ -1,432 +1,356 @@
-"""Peak F-12. All individual fixtures, styles and uses are procedural estimates.
-The parcel records, date windows, top elevations and shutter motion are unchanged.
-The inherited roof rectangles remain in stage2/urban. No per-frame randomness.
-"""
-import math
 import numpy as np
+from numpy import arange, clip, flatnonzero, maximum, minimum, repeat, where
 from geometry import ROOT, direct, BOX
 from look import material
-
-HERE=ROOT/'stage2/urban'
-PALETTE=('c7aa86','978070','dbc099','b8987f','d1c6a6','e1d5c6','b5b7b0','c7ac9a',
-         'c3bfb3','c1d0cc','567487','517184','829eaa','3f5f71')
-# Fixed anchors, independent of frame, so detail stays identical when cutting up a shot.
-VIEWS={'peak':((-1830.42,-1521.283,58.2,25.8),),
-       'lion':((2033,6795,166,24.5),(2061,6697,166,24.5)),
-       'tst':((489,269,192.25,24),(365,31,205.68,24))}
-
-def field(d,shot):
-    x,y=d['x'],d['y']
-    keep=np.zeros(len(x),bool)
-    for ex,ey,angle,lens in VIEWS[shot]:
-        c,s=math.cos(math.radians(angle)),math.sin(math.radians(angle))
-        dx=x-ex;dy=y-ey
-        along=dx*s+dy*c
-        cross=dx*c-dy*s
-        keep|=(along>(150 if shot=='tst' else -130))&(abs(cross)<along*20.5/lens+290.)
-    ex,ey,_,_=VIEWS[shot][0]
-    d['range']=np.hypot(x-ex,y-ey)
-    return keep
-
-def schedule(d):
-    # First frame wholly inside the permitted year. Finish before the exclusive end.
-    a=d['start'];b=d['end']
-    cohort=(d['ix']*31+13*d['kind'])%4
-    up=np.where(a<=1945,-10000,1081+((a-1945)*400+8)//9+cohort*4)
-    down=np.where(b>2026,400000,1080+((b-1945)*400)//9-cohort*2)
-    room=(down-up)*44//100
-    rise=np.minimum(room,54+cohort*4)
-    fall=np.minimum(room,63-cohort*3)
-    assert np.all(rise>=8) and np.all((a>=d['land'])|(a<=1945))
-    # Hold the opening composition until the time-lapse begins, including
-    # the three visible early proxies whose exclusive end year is 1946.
-    return np.column_stack((up,up+rise,np.maximum(down-fall,1081),down))
-
-def motion(ob,verts,owner,base,roof,times):
-    # Two independent translations. First cross the submerged gap below terrain,
-    # then raise the full geometry. No scaling of windows, gables or equipment.
-    a,b,c,d=times
-    ob.shape_key_add(name='Basis',from_mix=False)
-    for name,shift,buried in [('Below grade',roof-base+1,False),
-                              ('Submerged',np.maximum(0,base+12),True)]:
-        key=ob.shape_key_add(name=name,from_mix=False)
-        co=verts.copy()
-        co[:,2]-=shift[owner]
-        key.data.foreach_set('co',co.ravel())
-        pairs=[]
-        if a:
-            pairs.extend([(a if buried else a+3,1.),(a+3 if buried else b,0.)])
-        if d:
-            pairs.extend([(d-3 if buried else c,0.),(d if buried else d-3,1.)])
-        for f,value in pairs:
-            key.value=value
-            key.keyframe_insert(data_path='value',frame=int(f))
-    for fc in ob.data.shape_keys.animation_data.action.fcurves:
-        pts=fc.keyframe_points
-        for i,p in enumerate(pts):
-            x,y=p.co
-            p.interpolation='BEZIER'
-            p.handle_left_type=p.handle_right_type='FREE'
-            left=pts[i-1].co[0] if i else x-1
-            right=pts[i+1].co[0] if i+1<len(pts) else x+1
-            p.handle_left=(x-(x-left)/3,y)
-            p.handle_right=(x+(right-x)/3,y)
-        fc.update()
-    ob.cycles.use_deform_motion=True
-
-def neighbours(d):
-    # All time windows, including neighbours just outside the crop. This list
-    # must not depend on the endpoints of a worker's frame assignment.
-    ii=np.flatnonzero(d['range']<2550)
-    centre=np.stack((d['x'][ii],d['y'][ii]),axis=1)
-    ratio=np.where(d['kind'][ii]>0,.87,1.)[:,None]
-    bounds=[centre+(fn.reduceat(d['xy'],d['offset'][:-1],axis=0)[d['ix'][ii]]-centre)*ratio
-            for fn in (np.minimum,np.maximum)]
-    return ii,*bounds
+from stage2.urban.film import PALETTE, VIEWS, field, schedule, motion
 
 
-def clear(d,parcels,mid,u,out,span):
-    # Reject the full projecting strip if it can touch another footprint in
-    # the same years. Test world axes followed by the normal to the frontage.
-    ii,lo,hi=d['bounds']
-    keep=np.ones(len(parcels),bool)
-    radius=np.abs(u)*(span*.43)[:,None]+np.abs(out)*1.42
+def expand(n):
+    # Map each item to its group and zero-based index within that group.
+    start=n.cumsum()-n
+    group=repeat(arange(len(n)),n)
+    return start,group,arange(len(group))-start[group]
+
+
+def successors(n,start):
+    nxt=arange(n.sum(),dtype='i')+1
+    nxt[start+n-1]=start
+    return nxt
+
+
+def rings(d,ids,precision):
+    k=d['ix'][ids]
+    off=d['offset']
+    n=off[k+1]-off[k]
+    start,g,j=expand(n)
+    xy=d['xy'][off[k[g]]+j]
+    c=d['centre'][ids]
+    scale=where(d['kind'][ids]>0,.87,1).astype(precision)
+    return n,start,g,c[g]+(xy-c[g])*scale[g,None],scale
+
+
+def normal(u):
+    return np.column_stack((-u[:,1],u[:,0]))
+
+
+def dot(a,b):
+    return (a*b).sum(1)
+
+
+def clear(d,parcels,mid,u,out,half):
+    ids,n,start,v,lo,hi=d['bounds']
+    radius=abs(u)*half[:,None]+abs(out)*1.42
     a=mid+out*1.4-radius
     b=mid+out*1.4+radius
-    for off in range(0,len(parcels),192):
+    keep=np.ones(len(mid),bool)
+    year,end,z,h=(d[k] for k in ('start','end','z','h'))
+    for off in range(0,len(mid),192):
         r=slice(off,off+192)
-        i,j=np.where((a[r,None,0]<hi[None,:,0])&(b[r,None,0]>lo[None,:,0])&
-                     (a[r,None,1]<hi[None,:,1])&(b[r,None,1]>lo[None,:,1]))
+        i,j=where((a[r,None,0]<hi[:,0])&(b[r,None,0]>lo[:,0])&
+                  (a[r,None,1]<hi[:,1])&(b[r,None,1]>lo[:,1]))
         i+=off
-        p=parcels[i];q=ii[j]
-        active=(p!=q)&(d['start'][p]<d['end'][q])&(d['start'][q]<d['end'][p])
-        active&=(d['z'][q]+d['h'][q]>d['z'][p]+2)&(d['z'][q]<d['z'][p]+d['h'][p])
-        # A rotated party wall can have a large AABB. Recheck against the
-        # true adjacent ring projected onto the two strip axes.
-        i=i[active];q=q[active]
-        if not len(q):continue
-        k=d['ix'][q];o=d['offset']
-        n=o[k+1]-o[k];start=n.cumsum()-n
-        own=np.repeat(np.arange(len(q)),n)
-        xy=d['xy'][o[k[own]]+np.arange(len(own))-start[own]]
-        c=np.stack((d['x'][q],d['y'][q]),axis=1)[own]
-        rel=c+(xy-c)*np.where(d['kind'][q[own]]>0,.87,1.)[:,None]-mid[i[own]]
-        x=(u[i[own]]*rel).sum(1);y=(out[i[own]]*rel).sum(1)
-        hit=(np.minimum.reduceat(y,start)<2.81)&(np.maximum.reduceat(y,start)>-.03)
-        hit&=(np.minimum.reduceat(x,start)<span[i]*.43)&(np.maximum.reduceat(x,start)>-span[i]*.43)
+        p,q=parcels[i],ids[j]
+        active=(p!=q)&(year[p]<end[q])&(year[q]<end[p])&(z[q]+h[q]>z[p]+2)&(z[q]<z[p]+h[p])
+        i,j=i[active],j[active]
+        if not len(i):continue
+        # Recheck potential neighbours in the frontage's coordinate system.
+        at,g,k=expand(n[j])
+        edge=i[g]
+        rel=v[start[j[g]]+k]-mid[edge]
+        x,y=dot(u[edge],rel),dot(out[edge],rel)
+        hit=(minimum.reduceat(y,at)<2.81)&(maximum.reduceat(y,at)>-.03)
+        hit&=(minimum.reduceat(x,at)<half[i])&(maximum.reduceat(x,at)>-half[i])
         keep[i[hit]]=False
     return keep
 
 
-def details(d,idx,owner,v,nxt,lengths,deck,seed,boxes):
-    # Choose exposed faces of the ring, prioritising long, visible sides.
-    data=d['details']
-    yr=d['start'][idx];h=d['h'][idx];z=d['z'][idx]
-    dx=d['x'][idx]+1830.42;dy=d['y'][idx]+1521.283
+def floors(height,pitch,limit):
+    return clip(np.rint(height/pitch).astype('i'),2,limit)
+
+
+def details(d,idx,n,start,owner,v,lengths,edge,deck,seed,boxes):
+    year,h,z,distance,wall=(d[k][idx] for k in ('start','h','z','range','wall'))
+    eye=VIEWS['peak'][0][:2]
+    dx,dy=(d['centre'][idx]-np.asarray(eye,'f')).T
     along=.85*dx+.527*dy
-    near=(d['range'][idx]<2100)&(abs(.527*dx-.85*dy)<along*.74+38)&(417-z-h<along*.72+28)
-    near&=(d['wall'][idx]<10)&(deck-z>6.6)&((yr>=1958)|(seed%4==0))
-    e=np.flatnonzero(near[owner]&(lengths>6.6))
+    near=(distance<2100)&(abs(.527*dx-.85*dy)<along*.74+38)&(417-z-h<along*.72+28)
+    near&=(wall<10)&(deck-z>6.6)&((year>=1958)|(seed%4==0))
+    e=flatnonzero(near[owner]&(lengths>6.6))
     if not len(e):return
-    u=(v[nxt[e]]-v[e])/lengths[e,None]
-    front=np.stack((u[:,1],-u[:,0]),axis=1)
-    mid=(v[nxt[e]]+v[e])*.5
-    cosine=((VIEWS['peak'][0][:2]-mid)*front).sum(1)/np.maximum(1.,d['range'][idx[owner[e]]])
-    ok=cosine>.21
-    if not ok.any():return
-    o=d['offset'];k=d['ix'][idx]
-    count=o[k+1]-o[k];starts=count.cumsum()-count
-    rows=np.flatnonzero(ok)
-    part=owner[e[rows]]
-    n=count[part];a=n.cumsum()-n
-    own=np.repeat(np.arange(len(rows)),n)
-    diff=v[starts[part[own]]+np.arange(len(own))-a[own]]-mid[rows[own]]
-    # Test a local rectangular strip instead of the whole half-space, so a
-    # distant wing of a cruciform tower need not suppress a balcony stack.
-    t=np.arange(len(own))+1;t[a+n-1]=a
-    xx=(diff*u[rows[own]]).sum(1);yy=(diff*front[rows[own]]).sum(1)
-    half=lengths[e[rows[own]]]*.43
-    overlap=(np.maximum(yy,yy[t])>.03)&(np.minimum(yy,yy[t])<2.82)
-    overlap&=(np.minimum(xx,xx[t])<half)&(np.maximum(xx,xx[t])>-half)
-    ok[rows]=~np.logical_or.reduceat(overlap,a)
-    rows=np.flatnonzero(ok)
-    ok[rows]=clear(d,idx[owner[e[rows]]],mid[rows],u[rows],front[rows],lengths[e[rows]])
-    score=np.where(ok,(cosine+.37)*lengths[e],-1.)
-    best=np.full(len(idx),-1.)
-    np.maximum.at(best,owner[e],score)
-    take=np.flatnonzero(ok&(score==best[owner[e]]))
-    if not len(take):return
-    take=take[np.unique(owner[e[take]],return_index=True)[1]]
-    # A second stack is reserved for broad faces with meaningful projected area.
-    alt=(score>=10.)&(score>=.48*best[owner[e]])&(yr[owner[e]]>=1958)
+    s,span,mid,u=edge(e)
+    face=-normal(u)
+    cosine=dot(eye-mid,face)/maximum(1.,distance[s])
+    rows=flatnonzero(cosine>.21)
+    if not len(rows):return
+
+    # Exclude strips crossing another edge of their own building.
+    count=n[s[rows]]
+    at,g,k=expand(count)
+    i=rows[g]
+    rel=v[start[s[i]]+k]-mid[i]
+    x,y=dot(rel,u[i]),dot(rel,face[i])
+    t=successors(count,at)
+    half=span*.43
+    hit=(maximum(y,y[t])>.03)&(minimum(y,y[t])<2.82)
+    hit&=(minimum(x,x[t])<half[i])&(maximum(x,x[t])>-half[i])
+    r=rows[~np.logical_or.reduceat(hit,at)]
+    r=r[clear(d,idx[s[r]],mid[r],u[r],face[r],half[r])]
+    if not len(r):return
+
+    score=(cosine+.37)*span
+    order=r[np.argsort(-score[r],kind='stable')]
+    def first(a):
+        return a[np.unique(s[a],return_index=True)[1]]
+    take=first(order)
+    best=np.zeros(len(idx))
+    best[s[take]]=score[take]
+    alt=(score>=10)&(score>=.48*best[s])&(year[s]>=1958)
     alt[take]=False
-    more=np.flatnonzero(alt)
-    if len(more):
-        more=more[np.argsort(-score[more],kind='stable')]
-        take=np.r_[take,more[np.unique(owner[e[more]],return_index=True)[1]]]
-    s=owner[e[take]];face=front[take];axis=u[take];mid=mid[take]
-    span=lengths[e[take]]
-    key=seed[s]+(e[take]-starts[s])*87361
-    side=np.where(key%2==0,1.,-1.)
-    old=yr[s]<1958
-    factory=(span>=24)&(h[s]<57)&(~old)&(key%3!=0)
-    count=np.clip(np.rint((deck[s]-z[s])/np.where(old,3.4,3.02)).astype('i'),2,56)
-    pitch=(deck[s]-z[s])/count
-    ids=np.arange(len(s))
-    data['fronts']+=len(s)
+    take=np.r_[take,first(order[alt[order]])]
+    s,span,mid,u,face=(a[take] for a in (s,span,mid,u,face))
+    key=seed[s]+(e[take]-start[s])*87361
+    side=where(key%2,-1.,1.)
+    signed=side*span
+    old=year[s]<1958
+    factory=(span>=24)&(h[s]<57)&~old&(key%3!=0)
+    height=deck[s]-z[s]
+    count=floors(height,where(old,3.4,3.02),56)
+    pitch=height/count
+    stats=d['details']
+    stats['fronts']+=len(s)
+
     def put(label,j,x,width,y,depth,base,top,color):
-        if not len(j):return
-        centre=mid[j]+axis[j]*np.asarray(x)[...,None]+face[j]*np.asarray(y)[...,None]
-        boxes(s[j],centre,axis[j],np.broadcast_to(width,len(j)),np.broadcast_to(depth,len(j)),base,top,color)
-        data[label]+=len(j)
-    # The service chase and condenser stacks keep a separate lateral zone.
-    j=ids[(~old)&(key%5!=1)&(span>9)]
-    put('risers',j,side[j]*span[j]*.37,np.minimum(.84,.075*span[j]),.245,.59,
-        z[s[j]]+.32,deck[s[j]]-.19,np.where(key[j]%3,6,14))
-    j=ids[(key%4==0)|factory|old]
-    base=z[s[j]]+pitch[j]-.45
-    put('awnings',j,-side[j]*span[j]*.113,span[j]*.54,.555,1.24,
-        base,base+.15,np.where(old[j],15,14+key[j]%4))
-    # Different plan widths and fitted floor heights prevent a common rhythm
-    # across street blocks. Skip alternate floors only for broad factory sheds.
-    row=np.repeat(ids,count-1)
-    level=1+np.arange(len(row))-np.repeat((count-1).cumsum()-count+1,count-1)
+        centre=mid[j]+u[j]*x[:,None]+face[j]*np.asarray(y)[...,None]
+        boxes(s[j],centre,u[j],width,depth,base,top,color)
+        stats[label]+=len(j)
+
+    j=flatnonzero(~old&(key%5!=1)&(span>9))
+    put('risers',j,signed[j]*.37,minimum(.84,.075*span[j]),.245,.59,
+        z[s[j]]+.32,deck[s[j]]-.19,where(key[j]%3,6,14))
+    j=flatnonzero((key%4==0)|factory|old)
+    b=z[s[j]]+pitch[j]-.45
+    put('awnings',j,-signed[j]*.113,span[j]*.54,.555,1.24,b,b+.15,where(old[j],15,14+key[j]%4))
+
+    _,row,level=expand(count-1)
+    level+=1
     rnd=(key[row]*15731+level*1836311903)%2147483647
     base=z[s[row]]+pitch[row]*level
-    w=np.minimum(10.,span*(.29+.21*((key%73)/73)))
-    x=-side*span*.123
-    bay=(key%7<3)&(yr[s]>=1960)&(~factory)
-    mask=((~factory[row])|(level%2==1))&(rnd%17>1)
-    # A cantilever with a solid parapet or a projecting glazed bay. Occasional
-    # enclosures break up an otherwise identical stack.
-    use=np.flatnonzero(mask)
-    j=row[use];b=base[use]
-    glazed=bay[j]|((~old[j])&(~factory[j])&(rnd[use]%9==0))
-    width=np.where(factory[j],span[j]*.54,w[j])
-    dep=np.where(glazed,.73,np.where(old[j],.82,1.26))
+    use=(~factory[row]|(level%2==1))&(rnd%17>1)
+    j,b=row[use],base[use]
+    glazed=~factory[j]&(((key[j]%7<3)&(year[s[j]]>=1960))|(~old[j]&(rnd[use]%9==0)))
+    width=where(factory[j],span[j]*.54,minimum(10.,span[j]*(.29+.21*((key[j]%73)/73))))
+    dep=where(glazed,.73,where(old[j],.82,1.26))
+    x=-signed*.123
     put('trays',j,x[j],width+.13,dep*.5-.04,dep+.08,b-.12,b+.13,4+key[j]%5)
-    use2=~factory[j]
-    b=b[use2];width=width[use2];dep=dep[use2];glazed=glazed[use2];j=j[use2]
-    put('parapets',j,x[j],width,dep-.117,.18,b+.11,b+np.where(glazed,.71,.98),
-        np.where(old[j],1,np.where(key[j]%3==0,14,4+(key[j]+2)%6)))
-    # Return both cheeks into the facade to close the sides of open balconies.
-    for sign in (-1.,1.):
-        m=~glazed;a=j[m]
+    m=~factory[j]
+    j,b,width,dep,glazed=(a[m] for a in (j,b,width,dep,glazed))
+    put('parapets',j,x[j],width,dep-.117,.18,b+.11,b+where(glazed,.71,.98),
+        where(old[j],1,where(key[j]%3==0,14,4+(key[j]+2)%6)))
+    m=~glazed
+    a=j[m]
+    for sign in (-1,1):
         put('returns',a,x[a]+sign*(width[m]*.5-.073),.137,dep[m]*.45-.065,
             dep[m]*.9,b[m]+.117,b[m]+.94,4+(key[a]+1)%5)
-    m=glazed;j=j[m];b=b[m]
-    put('bays',j,x[j],width[m]-.08,.294,.70,b+.69,b+pitch[j]*.84,18)
-    put('lintels',j,x[j],width[m]+.04,.328,.76,b+pitch[j]*.84-.02,b+pitch[j]*.84+.14,8)
-    # Late window units only on 1970+ host buildings. No historical retrofits.
-    use=np.flatnonzero((yr[s[row]]>=1970)&(rnd%8<4)&(span[row]>9.4))
-    j=row[use];b=base[use]+pitch[j]*.183
-    put('ac',j,span[j]*.228*side[j],.94,.26,.64,b,b+.59,19)
-    put('grilles',j,span[j]*.228*side[j],.74,.59,.044,b+.087,b+.46,14)
+    j,b,width=j[glazed],b[glazed],width[glazed]
+    top=b+pitch[j]*.84
+    put('bays',j,x[j],width-.08,.294,.70,b+.69,top,18)
+    put('lintels',j,x[j],width+.04,.328,.76,top-.02,top+.14,8)
+    use=(year[s[row]]>=1970)&(rnd%8<4)&(span[row]>9.4)
+    j=row[use]
+    b=base[use]+pitch[j]*.183
+    x=span[j]*.228*side[j]
+    put('ac',j,x,.94,.26,.64,b,b+.59,19)
+    put('grilles',j,x,.74,.59,.044,b+.087,b+.46,14)
+
+
+def template(faces,ridge=False):
+    x,y=[-1,1,1,-1],[-1,-1,1,1]
+    x=x+([-1,1] if ridge else x)
+    y=y+([0,0] if ridge else y)
+    return np.array(x)*.5,np.array(y)*.5,np.concatenate(faces).astype('i'),list(map(len,faces))
+
+
+BLOCK=template(BOX)
+GABLE=template(((0,1,5,4),(4,5,2,3),(3,0,4),(1,2,5)),True)
 
 
 def batch(ctx,d,idx,times,mats):
-    k=d['ix'][idx]
-    o=d['offset']; n=o[k+1]-o[k]
-    N=int(n.sum())
-    starts=n.cumsum()-n
-    base=np.arange(N,dtype='i')
-    all_ids=np.arange(len(k),dtype='i')
-    owner=np.repeat(all_ids,n)
-    v=d['xy'][o[k[owner]]+base-starts[owner]]
-    nxt=base+1
-    nxt[starts+n-1]=starts
-    h=d['h'][idx];z=d['z'][idx];kind=d['kind'][idx]
-    centre=np.stack((d['x'][idx],d['y'][idx]),axis=1)
-    ratio=np.where(kind>0,.87,1).astype('f')
-    v=centre[owner]+(v-centre[owner])*ratio[owner,None]
-    wall=d['wall'][idx];distance=d['range'][idx]
-    i=np.clip(np.rint((v[:,0]+35000)/5).astype('i'),0,12750)
-    j=np.clip(np.rint((v[:,1]+17000)/5).astype('i'),0,9600)
-    low=np.minimum(z,np.minimum.reduceat(ctx.dem[j,i],starts))-1.25
-    if 'old_low' in d:low=np.minimum(low,d['old_low'][idx])
+    n,start,owner,v,scale=rings(d,idx,'f')
+    centre,h,z,kind,wall,distance=(d[k][idx] for k in ('centre','h','z','kind','wall','range'))
+    i,j=clip(np.rint((v+np.array([35000,17000],'f'))/5).astype('i'),0,[12750,9600]).T
+    low=minimum(z,minimum.reduceat(ctx.dem[j,i],start))-1.25
+    low=minimum(low,d['old_low'][idx])
     roof=z+h
-    info=d['roof'][k]
-    anchor=centre+(info[:,:2]-centre)*ratio[:,None]
+    info=d['roof'][d['ix'][idx]]
+    anchor=centre+(info[:,:2]-centre)*scale[:,None]
     axis=info[:,2:4]
-    side=np.stack((-axis[:,1],axis[:,0]),axis=1)
-    W=info[:,4]*ratio;D=info[:,5]*ratio
-    seed=(idx.astype('int64')*2654435761+93745)%2147483647
-    choice=(seed%65521)/65521
+    side=normal(axis)
+    W,D=info[:,4:6].T*scale
+    seed=(idx*2654435761+93745)%2147483647
+    choice=seed%65521/65521
     near=distance<3100
-    modern=kind==0
-    # Keep details within the recorded roof elevation; reserve the top storey
-    # for mechanical services or a tiled gable where the footprint permits.
     pitched=(kind==1)&(D>3)&(W>5)&(choice<.65)&(distance<5400)
-    plant=(~pitched)&(W>=6)&(D>=3.5)&(h>7)&(distance<5300)&(choice<.85)
-    lift=np.where(pitched,np.clip(D*.19,.85,2.15),
-        np.where(plant,np.minimum(h*.15,1.5+choice*2.4),0)).astype('f')
+    plant=~pitched&(W>=6)&(D>=3.5)&(h>7)&(distance<5300)&(choice<.85)
+    lift=where(pitched,clip(D*.19,.85,2.15),where(plant,minimum(h*.15,1.5+choice*2.4),0)).astype('f')
     deck=roof-lift
-    coords=np.empty((2*N,3),'f');coords[:N,:2]=coords[N:,:2]=v
-    coords[:N,2]=low[owner];coords[N:,2]=deck[owner]
-    quad=np.stack((base,nxt,nxt+N,base+N),axis=1)
+
+    N=len(v)
+    base=arange(N,dtype='i')
+    nxt=successors(n,start)
     lengths=np.linalg.norm(v-v[nxt],axis=1)
-    origin=(d['survey_ix'][idx[owner]]*117.7%482)
-    tc=np.zeros(5*N,'f')
-    tc[:4*N].reshape(-1,4)[:]=np.stack((origin,origin+lengths,origin+lengths,origin),axis=1)
-    positions=[coords]; vertex_owners=[np.tile(owner,2)]
-    loops=[np.r_[quad.ravel(),base+N]]
-    sizes=[np.r_[np.full(N,4,'i'),n]]
-    face_owners=[np.r_[owner,all_ids]]
-    surfaces=[np.r_[np.zeros(N,'i'),np.ones(len(k),'i')]]
-    slots=[np.r_[wall[owner],wall]]
+    coords=np.column_stack((np.tile(v,(2,1)),np.r_[low[owner],deck[owner]]))
+    quad=np.column_stack((base,nxt,nxt+N,base+N))
+    faces=np.r_[owner,arange(len(idx))]
+    parts=[(coords,np.tile(owner,2),np.r_[quad.ravel(),base+N],np.r_[repeat(4,N),n],
+            faces,wall[faces])]
     offset=2*N
-    def push(sel,verts,faces,color,part=2):
+
+    def boxes(sel,xy,u,w,dep,b,t,color,shape=BLOCK):
         nonlocal offset
-        nv=verts.shape[1]
-        fl=np.array([len(f) for f in faces],'i')
-        ii=np.array([a for f in faces for a in f],'i')
-        positions.append(verts.reshape(-1,3).astype('f'))
-        vertex_owners.append(np.repeat(sel,nv))
-        loops.append((offset+np.arange(len(sel),dtype='i')[:,None]*nv+ii).ravel())
-        sizes.append(np.tile(fl,len(sel)))
-        face_owners.append(np.repeat(sel,len(faces)))
-        surfaces.append(np.full(len(sel)*len(faces),part,'i'))
-        slots.append(np.repeat(np.broadcast_to(color,(len(sel),)),len(faces)))
-        offset+=nv*len(sel)
-    def boxes(sel,xy,u,w,dep,zlo,zhi,color):
-        if len(sel)==0:return
-        xdir=np.array([-.5,.5,.5,-.5])
-        ydir=np.array([-.5,-.5,.5,.5])
-        t=np.stack((-u[:,1],u[:,0]),axis=1)
-        ring=xy[:,None,:]+u[:,None,:]*(w[:,None]*xdir)[:,:,None]+t[:,None,:]*(dep[:,None]*ydir)[:,:,None]
-        verts=np.empty((len(sel),8,3),'f')
-        verts[:,:4,:2]=verts[:,4:,:2]=ring
-        verts[:,:4,2]=zlo[:,None];verts[:,4:,2]=zhi[:,None]
-        push(sel,verts,BOX,color)
-    q=np.where(pitched)[0]
+        m=len(sel)
+        if not m:return
+        x,y,indices,counts=shape
+        size=len(x)
+        def delta(vec,span,sign):
+            return vec[:,None,:]*(np.asarray(span).reshape(-1,1)*sign)[:,:,None]
+        verts=np.empty((m,size,3),'f')
+        verts[:,:,:2]=xy[:,None,:]+delta(u,w,x)+delta(normal(u),dep,y)
+        verts[:,:4,2]=b[:,None]
+        verts[:,4:,2]=t[:,None]
+        loops=offset+arange(m,dtype='i')[:,None]*size+indices
+        parts.append((verts.reshape(-1,3),repeat(sel,size),loops.ravel(),np.tile(counts,m),
+                      repeat(sel,len(counts)),repeat(np.broadcast_to(color,m),len(counts))))
+        offset+=m*size
+
+    twin=(D>12)&(seed%5<3)&near
+    for sign,mask in ((-1,pitched),(1,pitched&twin)):
+        s=flatnonzero(mask)
+        mid=anchor[s]+side[s]*where(twin[s],sign*D[s]*.25,0)[:,None]
+        boxes(s,mid,axis[s],W[s]*.992,D[s]*where(twin[s],.496,.992),deck[s]-.025,roof[s],1,GABLE)
+
+    q=flatnonzero(plant)
     if len(q):
-        # Two pitches, ridge and lowered eaves. A subset uses twin sawtooth bays.
-        for bay in (0,1):
-            twin=(D>12)&((seed%5)<3)&near
-            s=q if not bay else q[twin[q]]
-            if not len(s):continue
-            w=W[s]*.496;dep=D[s]*np.where(twin[s],.248,.496)
-            mid=anchor[s]+side[s]*(np.where(twin[s],(2*bay-1)*D[s]*.25,0))[:,None]
-            xy=mid[:,None,:]+axis[s,None,:]*(w[:,None]*np.array([-1,1,1,-1,-1,1]))[:,:,None]
-            xy+=side[s,None,:]*(dep[:,None]*np.array([-1,-1,1,1,0,0]))[:,:,None]
-            xyz=np.empty((len(s),6,3),'f')
-            xyz[:,:,:2]=xy;xyz[:,:4,2]=deck[s,None]-.025;xyz[:,4:,2]=roof[s,None]
-            push(s,xyz,((0,1,5,4),(4,5,2,3),(3,0,4),(1,2,5)),1,2)
-    q=np.where(plant)[0]
-    if len(q):
-        sign=np.where(seed[q]%7<3,-1.,1.)
-        xy=anchor[q]+axis[q]*(W[q]*sign*.19)[:,None]
-        w=np.clip(W[q]*.34,1.8,16);dep=np.clip(D[q]*.45,1.25,11)
+        shift=W*where(seed%7<3,-1.,1.)
+        xy=anchor[q]+axis[q]*(shift[q]*.19)[:,None]
+        w=clip(W[q]*.34,1.8,16)
+        dep=clip(D[q]*.45,1.25,11)
         boxes(q,xy,axis[q],w,dep,deck[q]-.06,roof[q]-.18,6+seed[q]%3)
         boxes(q,xy,axis[q],w+.16,dep+.16,roof[q]-.19,roof[q],5)
-        qq=near[q]&(W[q]>=8)&(D[q]>=5)&(kind[q]!=1)
-        s=q[qq]
-        xy=anchor[s]-axis[s]*(W[s]*sign[qq]*.21)[:,None]
-        w=np.minimum(5.,W[s]*.25);dep=np.minimum(2.7,D[s]*.3)
+        s=flatnonzero(plant&near&(W>=8)&(D>=5)&(kind!=1))
+        xy=anchor[s]-axis[s]*(shift[s]*.21)[:,None]
+        w=minimum(5.,W[s]*.25)
+        dep=minimum(2.7,D[s]*.3)
         boxes(s,xy,axis[s],w,dep,deck[s]-.08,deck[s]+lift[s]*.45,1)
         boxes(s,xy+side[s]*dep[:,None]*.24,axis[s],w*.91,dep*.31,deck[s]+lift[s]*.43,deck[s]+lift[s]*.63,7)
         if ctx.shot=='peak':
-            # Vent or water tank along the unused edge of the inscribed rectangle.
-            r=q[(distance[q]<2100)&(D[q]>6.5)&(seed[q]%5!=0)]
+            r=flatnonzero(plant&(distance<2100)&(D>6.5)&(seed%5!=0))
             xy=anchor[r]+side[r]*(D[r]*.357)[:,None]
-            w=np.minimum(8.,W[r]*(.19+seed[r]%11*.031))
-            dep=np.minimum(1.95,D[r]*.154)
+            w=minimum(8.,W[r]*(.19+seed[r]%11*.031))
+            dep=minimum(1.95,D[r]*.154)
             lid=deck[r]+lift[r]*(.35+seed[r]%17*.031)
             boxes(r,xy,axis[r],w,dep,deck[r]-.05,lid,14+seed[r]%4)
             boxes(r,xy,axis[r],w+.13,dep+.13,lid-.03,lid+.12,19)
             d['details']['tanks']+=len(r)
-    # Cast slab bands on near street walls and podium edges, modelled in metres.
-    edge=np.flatnonzero((lengths>5.)&(distance[owner]<2350)&(h[owner]>9)&
-                        (wall[owner]<10)&(seed[owner]%5!=0))
-    if len(edge):
-        span=lengths[edge]
-        s=owner[edge];u=(v[nxt[edge]]-v[edge])/span[:,None]
-        xy=(v[nxt[edge]]+v[edge])*.5
-        depth=np.where(kind[s]==1,.52,.37)
+
+    def edge(e):
+        a,b=v[e],v[nxt[e]]
+        return owner[e],lengths[e],(b+a)*.5,(b-a)/lengths[e,None]
+
+    bands=(distance<2350)&(h>9)&(wall<10)&(seed%5!=0)
+    e=flatnonzero((lengths>5)&bands[owner])
+    if len(e):
+        s,span,xy,u=edge(e)
+        depth=where(kind[s]==1,.52,.37)
         boxes(s,xy,u,span+.04,depth,deck[s]-.36,deck[s]-.06,wall[s])
-        levels=np.clip(np.rint((deck[s]-z[s])/3.27).astype('i'),2,45)
-        step=np.where(levels>=15,6,np.where(levels>=8,3,1))
-        bands=(levels-1)//step
-        t=np.repeat(np.arange(len(s)),bands)
-        rank=1+np.arange(len(t))-np.repeat(bands.cumsum()-bands,bands)
-        top=z[s[t]]+(deck[s[t]]-z[s[t]])*(rank*step[t]/levels[t])
+        height=deck[s]-z[s]
+        levels=floors(height,3.27,45)
+        step=where(levels>=15,6,where(levels>=8,3,1))
+        _,t,rank=expand((levels-1)//step)
+        top=z[s[t]]+height[t]*((rank+1)*step[t]/levels[t])
         boxes(s[t],xy[t],u[t],span[t],depth[t],top-.14,top+.08,wall[s[t]])
     if ctx.shot=='peak':
-        details(d,idx,owner,v,nxt,lengths,deck,seed,boxes)
-    verts=np.concatenate(positions)
-    faces=np.concatenate(face_owners)
-    loops=np.concatenate(loops)
-    ob=direct('HK building footprints '+('-'.join(map(str,times)) if any(times) else 'fixed'),
-              verts,loops,np.concatenate(sizes),mats,np.concatenate(slots))
-    def attr(name,dtype,domain,arr):
+        details(d,idx,n,start,owner,v,lengths,edge,deck,seed,boxes)
+
+    verts,owners,loops,sizes,faces,slots=map(np.concatenate,zip(*parts))
+    label='-'.join(map(str,times)) if any(times) else 'fixed'
+    ob=direct('HK building footprints '+label,verts,loops,sizes,mats,slots)
+    def attr(name,values,domain='FACE',dtype='INT'):
         at=ob.data.attributes.new(name,dtype,domain)
-        at.data.foreach_set('value',np.ascontiguousarray(arr,'f' if dtype=='FLOAT' else 'i'))
-    attr('wallcoord','FLOAT','CORNER',np.pad(tc,(0,len(loops)-len(tc))))
-    # One affine coordinate per parcel. Coplanar triangulation cannot change
-    # its value. The eaves, plant housings and clay pitches share the axis.
-    owners=np.concatenate(vertex_owners)
-    vec=verts[:,:2]-anchor[owners]
-    attr('deck_course','FLOAT','POINT',(vec*side[owners]).sum(axis=1))
-    for name,value in [('parcel',idx),('start',d['start'][idx]),('end',d['end'][idx])]:
-        attr(name,'INT','FACE',value[faces])
-    attr('roofpart','INT','FACE',np.concatenate(surfaces))
-    attr('wallheight','FLOAT','FACE',h[faces])
-    attr('wallbase','FLOAT','FACE',z[faces])
+        at.data.foreach_set('value',np.ascontiguousarray(values,'f' if dtype=='FLOAT' else 'i'))
+
+    origin=d['survey_ix'][idx[owner]]*117.7%482
+    end=origin+lengths
+    tc=np.zeros(len(loops),'f')
+    tc[:4*N]=np.column_stack((origin,end,end,origin)).ravel()
+    attr('wallcoord',tc,'CORNER','FLOAT')
+    attr('deck_course',dot(verts[:,:2]-anchor[owners],side[owners]),'POINT','FLOAT')
+    parcel=idx[faces]
+    attr('parcel',parcel)
+    for name in ('start','end'):
+        attr(name,d[name][parcel])
+    surfaces=np.full(len(faces),2,'i')
+    surfaces[:N]=0
+    surfaces[N:N+len(idx)]=1
+    attr('roofpart',surfaces)
+    attr('wallheight',h[faces],dtype='FLOAT')
+    attr('wallbase',z[faces],dtype='FLOAT')
     if any(times):
         motion(ob,verts,owners,low,roof,times)
-    return len(faces),len(q),int(pitched.sum())
+    return len(faces),len(q),pitched.sum()
+
 
 def terraces(d):
-    """F-20: elevations and narrow floor plates for the pre-tower estimates.
-    Use private indices after scheduling. Never move a surveyed building.
-    """
+    # Keep the survey index for wall coordinates when substituting older footprints.
     d['survey_ix']=d['ix'].copy()
+    d['centre']=np.column_stack((d['x'],d['y']))
+    roof=np.load(ROOT/'stage2/urban/roof.npy')
     with np.load(ROOT/'stage3/urban/terraces.npz') as fix:
-        table=np.full(len(d['roof']),-1,'i')
-        table[fix['keys']]=np.arange(len(fix['keys']))
+        keys=fix['keys']
+        table=np.full(len(roof),-1,'i')
+        table[keys]=arange(len(keys))
         ref=table[d['ix']]
-        rows=np.flatnonzero((ref>=0)&(d['kind']>0))
-        assert np.all(d['estimated'][rows])
+        rows=flatnonzero((ref>=0)&(d['kind']>0))
+        assert d['estimated'][rows].all()
         index=ref[rows]
-        d['ix'][rows]=len(table)+index
-        d['x'][rows],d['y'][rows],d['z'][rows],low=fix['values'][index].T
+        d['ix'][rows]=len(roof)+index
+        values=fix['values'][index]
+        d['centre'][rows]=values[:,:2]
         d['old_low']=np.full(len(ref),np.inf,'f')
-        d['old_low'][rows]=low
-        d['roof']=np.vstack((d['roof'],fix['roof']))
+        d['z'][rows],d['old_low'][rows]=values[:,2:].T
+        d['roof']=np.vstack((roof,fix['roof']))
         d['offset']=np.r_[d['offset'],len(d['xy'])+fix['offset'][1:]]
         d['xy']=np.vstack((d['xy'],fix['xy']))
+
 
 def build(ctx):
     with np.load(ROOT/'assets/city/data.npz') as archive:
         d=dict(archive)
-    d['roof']=np.load(HERE/'roof.npy')
-    a=field(d,ctx.shot)
-    if getattr(ctx,'mask',None) is not None:a&=ctx.mask
+    keep=field(d,ctx.shot)
+    if getattr(ctx,'mask',None) is not None:keep&=ctx.mask
     times=schedule(d)
-    terraces(d)
-    # A small shutter margin handles isolated frames and arbitrary split points.
     left,right=ctx.begin-1,ctx.end+1
-    a&=(times[:,0]<=right)&(times[:,3]>=left)
+    idx=flatnonzero(keep&(times[:,0]<=right)&(times[:,3]>=left))
+    if not len(idx):return
+    times=times[idx]
     times[times[:,1]<left,:2]=0
     times[times[:,2]>right,2:]=0
-    idx=np.flatnonzero(a)
-    if not len(idx):return
-    groups,labels=np.unique(times[idx],axis=0,return_inverse=True)
+    groups,labels=np.unique(times,axis=0,return_inverse=True)
+    terraces(d)
     mats=[material(ctx,'city:'+c) for c in PALETTE]
-    d['details']=dict.fromkeys(('fronts','risers','awnings','trays','parapets','returns',
-                                'bays','lintels','ac','grilles','tanks'),0)
+    d['details']=dict.fromkeys('fronts risers awnings trays parapets returns bays lintels ac grilles tanks'.split(),0)
     if ctx.shot=='peak':
-        d['bounds']=neighbours(d)
-        mats.extend(material(ctx,m) for m in ('#536563','#99563c','#50796d','#aba36e','glass','#e4dac2'))
-    totals=np.zeros(3,'i')
-    for i,t in enumerate(groups):
-        totals+=batch(ctx,d,idx[labels==i],t,mats)
-    stats=dict(C_tasks=len(groups),C_batch_parcels=len(idx),C_faces=int(totals[0]),
-               C_plant=int(totals[1]),C_pitched=int(totals[2]))
-    stats.update({'C_'+name:int(value) for name,value in d['details'].items()})
+        # Collision checks include neighbours outside the shot and time range.
+        ids=flatnonzero(d['range']<2550)
+        n,start,_,v,_=rings(d,ids,'d')
+        d['bounds']=ids,n,start,v,minimum.reduceat(v,start),maximum.reduceat(v,start)
+        mats.extend(material(ctx,m) for m in '#536563 #99563c #50796d #aba36e glass #e4dac2'.split())
+    totals=[batch(ctx,d,idx[labels==i],t,mats) for i,t in enumerate(groups)]
+    faces,plant,pitched=map(int,np.sum(totals,axis=0))
+    stats=dict(C_tasks=len(groups),C_batch_parcels=len(idx),C_faces=faces,C_plant=plant,C_pitched=pitched)
+    stats.update({'C_'+k:v for k,v in d['details'].items()})
     print('URBAN',stats,flush=True)
     def report(c):
-        visible=idx[(times[idx,0]<c.frame)&((times[idx,3]>c.frame)|(times[idx,3]==0))]
+        visible=idx[(times[:,0]<c.frame)&((times[:,3]>c.frame)|(times[:,3]==0))]
         c.stats.update(stats,C_visible=len(visible),C_estimates=int(d['estimated'][visible].sum()),
             C_max_start=int(d['start'][visible].max(initial=0)),
             C_min_end=int(d['end'][visible].min(initial=9999)))
